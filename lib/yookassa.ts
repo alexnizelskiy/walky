@@ -30,6 +30,7 @@ export async function createPayment(opts: {
   returnUrl: string;
   metadata?: Record<string, string>;
   savePaymentMethod?: boolean;
+  idempotenceKey?: string;
 }): Promise<CreatedPayment | null> {
   const authHeader = auth();
   if (!authHeader) return null;
@@ -38,7 +39,7 @@ export async function createPayment(opts: {
     method: "POST",
     headers: {
       Authorization: authHeader,
-      "Idempotence-Key": randomUUID(),
+      "Idempotence-Key": opts.idempotenceKey ?? randomUUID(),
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
@@ -103,6 +104,7 @@ export async function getPayment(
   status: string;
   metadata?: { booking_id?: string; subscription_id?: string };
   payment_method?: { id?: string; saved?: boolean };
+  amount?: {value:string;currency:string};
 } | null> {
   const authHeader = auth();
   if (!authHeader) return null;

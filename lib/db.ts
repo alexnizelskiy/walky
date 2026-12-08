@@ -9,6 +9,7 @@
 
 type QueryResult<T> = { rows: T[] };
 interface Client {
+  transaction?<T>(work:(client:Client)=>Promise<T>):Promise<T>;
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<QueryResult<T>>;
 }
 
@@ -116,6 +117,84 @@ CREATE TABLE IF NOT EXISTS payouts (
   created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL;
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS transfer_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS payouts_pro_booking_idx ON payouts(booking_id) WHERE booking_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS payouts_pro_transfer_idx ON payouts(transfer_ref) WHERE transfer_ref IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pro_executor_access (
+  executor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  district TEXT NOT NULL,
+  service TEXT NOT NULL,
+  PRIMARY KEY(executor_id,district,service)
+);
+CREATE TABLE IF NOT EXISTS pro_jobs (
+  booking_id TEXT PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+  district TEXT NOT NULL,
+  public_lat DOUBLE PRECISION NOT NULL,
+  public_lng DOUBLE PRECISION NOT NULL,
+  lat DOUBLE PRECISION NOT NULL,
+  lng DOUBLE PRECISION NOT NULL,
+  fee INT NOT NULL CHECK(fee > 0),
+  start_at TIMESTAMPTZ NOT NULL,
+  end_at TIMESTAMPTZ NOT NULL,
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  report JSONB,
+  CHECK(end_at > start_at)
+);
+CREATE TABLE IF NOT EXISTS pro_gps_points (
+  booking_id TEXT NOT NULL REFERENCES pro_jobs(booking_id) ON DELETE CASCADE,
+  point_id UUID NOT NULL,
+  recorded_at TIMESTAMPTZ NOT NULL,
+  lat DOUBLE PRECISION NOT NULL,
+  lng DOUBLE PRECISION NOT NULL,
+  PRIMARY KEY(booking_id,point_id)
+);
+CREATE TABLE IF NOT EXISTS pro_referral_codes (
+  executor_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS pro_referrals (
+  invitee_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  sponsor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deadline TIMESTAMPTZ NOT NULL,
+  target INT NOT NULL,
+  amount INT NOT NULL,
+  approved_at TIMESTAMPTZ,
+  credited_at TIMESTAMPTZ,
+  CHECK(invitee_id<>sponsor_id)
+);
+CREATE TABLE IF NOT EXISTS pro_incidents (
+  id TEXT PRIMARY KEY,
+  booking_id TEXT NOT NULL REFERENCES pro_jobs(booking_id) ON DELETE CASCADE,
+  executor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  resolved_at TIMESTAMPTZ,
+  resolution TEXT,
+  resolved_by TEXT REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS pro_receipts (
+  booking_id TEXT PRIMARY KEY REFERENCES pro_jobs(booking_id) ON DELETE CASCADE,
+  executor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  url TEXT NOT NULL UNIQUE,
+  amount INT NOT NULL CHECK(amount > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reviewed_at TIMESTAMPTZ,
+  reviewed_by TEXT REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS pro_events (
+  id BIGSERIAL PRIMARY KEY,
+  booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  read_at TIMESTAMPTZ,
+  dismissed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS pro_events_recipient_idx ON pro_events(recipient_id,id DESC);
+CREATE INDEX IF NOT EXISTS pro_points_recorded_idx ON pro_gps_points(booking_id,recorded_at);
 -- pet-care subdomain: saved dog profiles reused across walk orders
 CREATE TABLE IF NOT EXISTS pets (
   id TEXT PRIMARY KEY,
@@ -218,6 +297,20 @@ async function createClient(): Promise<Client> {
     pool.on("error", () => { /* swallow idle-client errors; pool evicts them */ });
     const client: Client = {
       query: (text, params) => pool.query(text, params as unknown[]) as never,
+      async transaction(work) {
+        const connection=await pool.connect();
+        try {
+          await connection.query("BEGIN");
+          const result=await work({query:(text,params)=>connection.query(text,params) as never});
+          await connection.query("COMMIT");
+          return result;
+        } catch(error){
+          await connection.query("ROLLBACK");
+          throw error;
+        } finally {
+          connection.release();
+        }
+      },
     };
     await ensureSchema(client);
     return client;
@@ -233,9 +326,10 @@ async function createClient(): Promise<Client> {
 
   // Dev: embedded Postgres
   const { PGlite } = await import("@electric-sql/pglite");
-  const pg = new PGlite(".pglite");
+  const pg = new PGlite(process.env.WALKY_PGLITE_DIR || ".pglite");
   const client: Client = {
     query: (text, params) => pg.query(text, params) as never,
+    transaction: work=>pg.transaction(tx=>work({query:(text,params)=>tx.query(text,params) as never})),
   };
   await ensureSchema(client);
   return client;
@@ -288,4 +382,14 @@ export async function queryOne<T = Record<string, unknown>>(
 ): Promise<T | null> {
   const rows = await query<T>(text, params);
   return rows[0] ?? null;
+}
+
+
+export async function withExecutorLock<T>(id:string,work:(run:Client["query"])=>Promise<T>){
+  const client=await db();
+  if(!client.transaction)throw new Error("Transactions are required for executor updates");
+  return client.transaction(async connection=>{
+    await connection.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[id]);
+    return work(connection.query.bind(connection));
+  });
 }

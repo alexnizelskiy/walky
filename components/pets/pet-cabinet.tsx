@@ -60,6 +60,7 @@ interface WalkBooking {
   paid: boolean;
   createdAt: string;
   firstWalk?: boolean;
+  proReport?: boolean;
   walk?: { durationMin?: number; schedule?: string; frequency?: string };
   pet?: { name?: string };
   street?: string;
@@ -109,15 +110,18 @@ export function PetCabinet() {
   const [pets, setPets] = React.useState<Pet[] | null>(null);
   const [orders, setOrders] = React.useState<WalkBooking[] | null>(null);
   const [subs, setSubs] = React.useState<Subscription[] | null>(null);
+  const [events,setEvents]=React.useState<{id:string;title:string;unread:boolean}[]>([]);
   const [adding, setAdding] = React.useState(false);
 
   const load = React.useCallback(async () => {
     try {
-      const [p, b, s] = await Promise.all([
+      const [p, b, s, n] = await Promise.all([
         fetch("/api/pets").then((r) => r.json()),
         fetch("/api/bookings").then((r) => r.json()),
         fetch("/api/subscriptions").then((r) => r.json()),
+        fetch("/api/pro/notifications").then((r) => r.json()).catch(()=>({items:[]})),
       ]);
+      setEvents(n.items??[]);
       setPets(p.ok ? (p.pets as Pet[]) : []);
       setOrders(
         b.ok ? (b.bookings as WalkBooking[]).filter((x) => x.kind?.startsWith("pet")) : []
@@ -130,10 +134,18 @@ export function PetCabinet() {
     }
   }, []);
 
-  React.useEffect(() => { load(); }, [load]);
+  React.useEffect(() => {
+    load();
+    const timer=window.setInterval(()=>{if(!document.hidden)load();},30_000);
+    return ()=>window.clearInterval(timer);
+  }, [load]);
 
   return (
     <div className="flex flex-col gap-10">
+      {events.length>0 && <section className="rounded-2xl border border-border bg-card p-5">
+        <h2 className="font-bold">Обновления по заказам</h2>
+        <ul className="mt-2 space-y-2 text-sm">{events.slice(0,5).map(event=><li key={event.id}>{event.title}</li>)}</ul>
+      </section>}
       <section>
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-xl font-bold">Мои питомцы</h2>
@@ -247,6 +259,8 @@ export function PetCabinet() {
                   <div className="text-right">
                     <p className="text-lg font-bold">{formatPrice(o.total)}</p>
                     <p className="text-xs text-muted-foreground">{o.paid ? "Оплачено" : "Ожидает оплаты"}</p>
+                    {o.proReport && <Link className="mt-2 inline-block text-sm font-semibold text-primary underline"
+                      href={`/cabinet/report/${encodeURIComponent(o.id)}`}>Открыть отчёт</Link>}
                   </div>
                 </div>
               );

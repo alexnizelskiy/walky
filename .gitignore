@@ -49,3 +49,6 @@ next-env.d.ts
 
 # keep the env template
 !.env.example
+
+# Built from the checked-in Walky Pro source
+/public/walky-pro/

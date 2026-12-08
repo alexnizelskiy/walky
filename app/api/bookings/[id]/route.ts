@@ -10,7 +10,20 @@ export async function DELETE(
   if (!user) return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
 
   const { id } = await params;
-  await query("DELETE FROM bookings WHERE id = $1 AND user_id = $2", [id, user.id]);
+  const pilot = await queryOne(
+    "SELECT b.id FROM bookings b JOIN pro_jobs p ON p.booking_id=b.id WHERE b.id=$1 AND b.user_id=$2",[id,user.id]
+  );
+  if (pilot) {
+    const changed=await queryOne(`WITH changed AS (
+      UPDATE bookings SET status='cancelled' WHERE id=$1 AND user_id=$2 AND status IN ('searching','assigned')
+      RETURNING id,assignee_id
+    ), sent AS (
+      INSERT INTO pro_events(booking_id,recipient_id,kind)
+      SELECT id,assignee_id,'cancelled' FROM changed WHERE assignee_id IS NOT NULL
+    ) SELECT id FROM changed`,[id,user.id]);
+    return changed?NextResponse.json({ok:true}):NextResponse.json({ok:false,error:"not_cancellable"},{status:409});
+  }
+  await query("DELETE FROM bookings WHERE id=$1 AND user_id=$2 AND NOT EXISTS (SELECT 1 FROM pro_jobs WHERE booking_id=$1)",[id,user.id]);
   return NextResponse.json({ ok: true });
 }
 
@@ -28,6 +41,9 @@ export async function PATCH(
     time?: string;
   };
 
+  if (await queryOne("SELECT b.id FROM bookings b JOIN pro_jobs p ON p.booking_id=b.id WHERE b.id=$1 AND b.user_id=$2",[id,user.id])) {
+    return NextResponse.json({ok:false,error:"contact_operator"}, {status:409});
+  }
   const row = await queryOne<{ data: unknown; status: string }>(
     "SELECT data, status FROM bookings WHERE id = $1 AND user_id = $2",
     [id, user.id]

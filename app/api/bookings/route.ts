@@ -13,6 +13,7 @@ interface BookingRow {
   paid: boolean;
   created_at: string;
   reviewed: boolean;
+  pro_report: boolean;
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_rating: string | null;
@@ -30,6 +31,7 @@ export async function GET() {
   const rows = await query<BookingRow>(
     `SELECT b.id, b.data, b.status, b.total, b.paid, b.created_at,
             (rv.id IS NOT NULL) AS reviewed,
+            EXISTS (SELECT 1 FROM pro_jobs p WHERE p.booking_id=b.id AND p.report IS NOT NULL) AS pro_report,
             b.assignee_id, au.name AS assignee_name,
             (SELECT AVG(rating)::numeric(3,1) FROM reviews WHERE executor_id = b.assignee_id) AS assignee_rating,
             (SELECT count(*)::int FROM bookings WHERE assignee_id = b.assignee_id AND status = 'done') AS assignee_done
@@ -46,6 +48,7 @@ export async function GET() {
     total: r.total,
     paid: r.paid,
     reviewed: r.reviewed,
+    proReport: r.pro_report,
     createdAt: r.created_at,
     assignee: r.assignee_id
       ? {

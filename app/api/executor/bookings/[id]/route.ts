@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { query, queryOne } from "@/lib/db";
+import { queryOne } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { notifyBookingStatus } from "@/lib/notify";
 
@@ -25,7 +25,11 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   );
   if (!own) return NextResponse.json({ ok: false, error: "not_found" }, { status: 404 });
 
-  await query("UPDATE bookings SET status = $1 WHERE id = $2", [body.status, id]);
+  const updated = await queryOne(
+    "UPDATE bookings SET status=$1 WHERE id=$2 AND assignee_id=$3 AND NOT EXISTS (SELECT 1 FROM pro_jobs WHERE booking_id=$2) RETURNING id",
+    [body.status,id,user.id]
+  );
+  if (!updated) return NextResponse.json({ok:false,error:"open_walky_pro"}, {status:409});
   notifyBookingStatus(id, body.status).catch(() => {});
 
   return NextResponse.json({ ok: true });

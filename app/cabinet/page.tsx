@@ -41,6 +41,9 @@ export default async function CabinetPage() {
         </div>
       </div>
 
+      {isExecutor && (
+        <a className="mb-5 inline-block rounded-lg bg-brand-600 px-4 py-2 text-white" href={process.env.WALKY_PRO_URL || "/pro"}>Открыть Walky Pro</a>
+      )}
       {isExecutor ? <ExecutorCabinet /> : <PetCabinet />}
     </div>
   );

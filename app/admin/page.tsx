@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { Metadata } from "next";
 import { getCurrentUser, isStaff } from "@/lib/auth";
 import { ProfileLogin } from "@/components/auth/profile-login";
@@ -32,6 +33,7 @@ export default async function AdminPage() {
     <div className="container-page py-10 md:py-14">
       <h1 className="text-2xl font-bold md:text-3xl">Панель управления</h1>
       <p className="mt-1 text-sm text-muted-foreground">Заявки и пользователи walky</p>
+      <Link className="mt-3 inline-block text-primary underline" href="/admin/pro-pilot">Управление пилотом Walky Pro</Link>
       <div className="mt-8">
         <AdminPanel isAdmin={user.role === "admin"} />
       </div>

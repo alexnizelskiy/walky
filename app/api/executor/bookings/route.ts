@@ -8,6 +8,7 @@ interface Row {
   status: string;
   total: number;
   paid: boolean;
+  pro: boolean;
   created_at: string;
   client_name: string | null;
   client_phone: string | null;
@@ -21,6 +22,7 @@ export async function GET() {
 
   const rows = await query<Row>(
     `SELECT b.id, b.data, b.status, b.total, b.paid, b.created_at,
+            EXISTS (SELECT 1 FROM pro_jobs p WHERE p.booking_id=b.id) AS pro,
             cu.name AS client_name, cu.phone AS client_phone
        FROM bookings b
        JOIN users cu ON cu.id = b.user_id
@@ -37,6 +39,7 @@ export async function GET() {
       status: r.status,
       total: r.total,
       paid: r.paid,
+      pro: r.pro,
       createdAt: r.created_at,
       title: (data.title as string) ?? "Заказ",
       service: (data.service as string) ?? null,
