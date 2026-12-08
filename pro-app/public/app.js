@@ -1,5 +1,6 @@
 import {services} from '/domain.mjs';
 import {attachMap,configureTiles} from './map.js';
+import {createGpsUploader} from './gps-queue.js';
 import {planTrip} from './trip.js';
 import {ico} from './icons.js';
 import {mountSheet,mountBookingSwipe} from './sheet.js';
@@ -211,7 +212,7 @@ function drawRoute(job){
   if(job.points.length)view.center=job.points.at(-1);
   stopRoute=attachMap(map,{points:job.points,position:job.points.at(-1),view});
 }
-let pendingUpload, lastQueued;
+let lastQueued,lastUploadAttempt=0;
 const queueKey=id=>'walky-gps:'+state.profile.id+':'+id;
 function pendingPoints(id){
   try{return JSON.parse(localStorage.getItem(queueKey(id))||'[]');}catch{return [];}
@@ -220,36 +221,46 @@ function writePoints(id,points){
   if(points.length)localStorage.setItem(queueKey(id),JSON.stringify(points));
   else localStorage.removeItem(queueKey(id));
 }
+const flushGps=createGpsUploader({
+  read:pendingPoints,write:writePoints,
+  send:(id,points)=>request(`jobs/${id}/points`,{points})
+});
 async function uploadPoints(job){
-  if(pendingUpload)await pendingUpload;
-  const batch=pendingPoints(job.id).slice(0,100);
-  if(!batch.length)return;
-  const sent=new Set(batch.map(point=>point.id));
-  const upload=(async()=>{
-    const data=await request(`jobs/${job.id}/points`,{points:batch});
-    writePoints(job.id,pendingPoints(job.id).filter(point=>!sent.has(point.id)));
-    const current=jobById(job.id);
-    if(current?.status==='active'){
-      Object.assign(current,data);
-      if(dialog.open&&selected===job.id&&dialog.querySelector('#distance')){
-        dialog.querySelector('#distance').textContent=km(current.meters)+' км';drawRoute(current);
-      }
+  if(!navigator.onLine)throw Error('Нет связи. GPS-точки сохранены на устройстве.');
+  const data=await flushGps(job.id);
+  const current=jobById(job.id);
+  if(data&&current?.status==='active'){
+    Object.assign(current,data);
+    if(dialog.open&&selected===job.id&&dialog.querySelector('#distance')){
+      dialog.querySelector('#distance').textContent=km(current.meters)+' км';
+      drawRoute(current);
     }
-  })();
-  pendingUpload=upload;
-  try{await upload;}finally{pendingUpload=null;}
+  }
+}
+function updatePendingGps(job){
+  const count=pendingPoints(job.id).length;
+  if(count)gps=`Ожидают отправки: ${count}. GPS-точки сохранены на устройстве.`;
+  else if(!navigator.onLine)gps='Нет связи. Полученные GPS-точки сохраняются на устройстве.';
+  else gps='GPS включён. Держите приложение открытым.';
+  updateGps();
 }
 function resumePointUpload(){
   const job=state.live&&state.jobs.find(item=>item.id===watchJob);
-  if(job)uploadPoints(job).catch(()=>{});
+  if(!job||!pendingPoints(job.id).length)return;
+  uploadPoints(job).then(()=>updatePendingGps(job),()=>updatePendingGps(job));
 }
 window.addEventListener('online',resumePointUpload);
+window.addEventListener('offline',()=>{
+  const job=state.live&&state.jobs.find(item=>item.id===watchJob);
+  if(job){gps='Нет связи. Полученные GPS-точки сохраняются на устройстве.';updateGps();}
+});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumePointUpload();});
+setInterval(resumePointUpload,15000);
 function syncTracking(){
   const job=state.jobs.find(j=>j.status==='active'&&j.type==='walk');
   if(watchJob===job?.id)return;
   if(watch!=null) navigator.geolocation.clearWatch(watch);
-  watch=null;watchJob=job?.id;lastQueued=0;
+  watch=null;watchJob=job?.id;lastQueued=0;lastUploadAttempt=0;
   if(!job)return;
   if(state.live)resumePointUpload();
   if(!navigator.geolocation){gps='Геолокация недоступна на этом устройстве.';return;}
@@ -265,11 +276,15 @@ function syncTracking(){
           lastQueued=time;
         }
       }catch{gps='Не удалось сохранить GPS-точку на устройстве.';updateGps();return;}
-      if(pendingUpload)return;
+      if(!navigator.onLine||Date.now()-lastUploadAttempt<5000){
+        if(!navigator.onLine)updatePendingGps(job);
+        return;
+      }
+      lastUploadAttempt=Date.now();
       try{
         await uploadPoints(job);
         gps=coords.accuracy>50?'Слабый сигнал GPS. Ждём более точную позицию.':'GPS включён. Держите приложение открытым.';
-      }catch{gps='GPS-точки сохранены на устройстве и отправятся после восстановления связи.';}
+      }catch{updatePendingGps(job);return;}
       updateGps();return;
     }
     if(watchSending)return;
@@ -556,7 +571,7 @@ document.addEventListener('submit',e=>{
     }else if(action==='finish'){
       const job=jobById(value);
       if(state.live&&job?.type==='walk'){
-        while(pendingPoints(job.id).length)await uploadPoints(job);
+        if(pendingPoints(job.id).length)await uploadPoints(job);
       }
       await request(`jobs/${value}/finish`,{checks:data,note:data.note});await refresh();
       page='tasks';tab='active';render();openJob(value);notify('Отчёт готов');
